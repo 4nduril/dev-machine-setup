@@ -66,7 +66,47 @@ with_tools() {
   fi
 }
 
+# The user's own gcloud login first. A Coder workspace falls back to its
+# service account from the metadata server; the short timeout keeps machines
+# without one from waiting.
+gcp_access_token() {
+  if command -v gcloud > /dev/null && gcloud auth print-access-token 2> /dev/null; then
+    return 0
+  fi
+  echo "  gcloud has no valid login, trying the metadata server" >&2
+  curl -sf -m 3 -H 'Metadata-Flavor: Google' \
+    http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token |
+    sed -nE 's/.*"access_token"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p'
+}
+
+# pnpm ignores credentials in a committed `.npmrc`, so a registry on Google
+# Artifact Registry needs a token in the user config before the install. Access
+# tokens expire after about an hour, so every bootstrap fetches a fresh one.
+login_artifact_registries() {
+  [[ -f .npmrc ]] || return 0
+
+  local auth_keys
+  mapfile -t auth_keys < <(
+    sed -nE 's#^[[:space:]]*(@[^:=[:space:]]+:)?registry[[:space:]]*=[[:space:]]*https?:(//[^/[:space:]]+-npm\.pkg\.dev(/[^[:space:]]*)?)[[:space:]]*$#\2#p' .npmrc |
+      sed -E 's#/*$#/:_authToken#' | sort -u
+  )
+  ((${#auth_keys[@]})) || return 0
+
+  local token
+  if ! token=$(gcp_access_token) || [[ -z "$token" ]]; then
+    warn "no Google Cloud access token for Artifact Registry, so the install below will likely fail with 401. Run 'gcloud auth login', then bootstrap-worktree again."
+    return 0
+  fi
+
+  local key
+  for key in "${auth_keys[@]}"; do
+    with_tools pnpm config set "$key" "$token"
+    echo "  logged in to ${key%:_authToken}"
+  done
+}
+
 if [[ -f pnpm-lock.yaml ]]; then
+  login_artifact_registries
   with_tools pnpm install --frozen-lockfile
 elif [[ -f yarn.lock ]]; then
   with_tools yarn install --immutable
