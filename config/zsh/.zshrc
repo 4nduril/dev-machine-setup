@@ -183,6 +183,3 @@ fi
 if [[ -f ~/.zshrc.local ]]; then
   source ~/.zshrc.local
 fi
-
-# Codex installer previously appended a PATH export for ~/.local/bin here;
-# that's now handled in ~/.zshenv (see top of file).
