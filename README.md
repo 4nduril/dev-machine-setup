@@ -192,19 +192,35 @@ Copy files from `templates/` into projects when useful:
 The EditorConfig, ESLint, and TypeScript defaults are also deployed to `$HOME`.
 Prettier and Vitest are templates only.
 
-## Coding Agent Rules
+## Agent instructions and skills
 
-`config/agents/AGENTS.md` holds the general working agreement for coding agents
-— git and PR rules, the definition of done, testing expectations, and shared
-code conventions. It is deployed to each agent location as a symlink to the same
-file:
+Run `scripts/setup-agents` to refresh links without running full setup.
+Both setup profiles run it automatically.
 
-- `~/.codex/AGENTS.md` (Codex)
-- `~/.claude/CLAUDE.md` (Claude Code)
-- `~/.gemini/AGENTS.md` (Gemini)
+| Scope | Instructions | Skills |
+| --- | --- | --- |
+| Public, shared through Git | `config/agents/AGENTS.md` | `config/agents/skills/<name>/SKILL.md` |
+| Private to a group of hosts | `~/.config/agent-config/AGENTS.md` | `~/.config/agent-config/skills/<name>/SKILL.md` |
 
-Keep it tool-agnostic and repo-agnostic. Project-specific guidance belongs in an
-`AGENTS.md` in that project, which takes precedence on conflict.
+Codex, Claude Code and Antigravity read links at `~/.codex/AGENTS.md`,
+`~/.claude/CLAUDE.md` and `~/.gemini/AGENTS.md`. Without extra instructions
+the links go straight to the shared file. With a nonempty context file, setup
+combines shared then context instructions in
+`~/.local/state/sync-agent-config/AGENTS.md`. Edit the sources and rerun
+setup after either changes. Project guidance stays in the project.
+
+Setup links each skill under `~/.agents/skills/` and `~/.claude/skills/`.
+Keep names unique across scopes. Additional Claude rules under
+`~/.config/agent-config/rules/` appear at `~/.claude/rules/context/`.
+Keep host-specific additions in unmanaged entries in the native directories.
+
+To migrate, copy the rules and skill folders you want to share with your group
+into the private context on its sending machine. Review existing copies first.
+Setup backs up identical skill copies (including legacy Codex copies) and the
+known original PR skill in `~/.local/state/sync-agent-config/backups/`.
+It reports different copies and unrelated links for manual resolution. Check
+for duplicate rules before retiring old copies. The `maintain-agent-config`
+skill explains where to put new guidance.
 
 ## Vim
 

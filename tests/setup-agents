@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+home=$(mktemp -d)
+trap 'find "$home" -depth -delete' EXIT
+export HOME=$home
+context=$HOME/.config/agent-config
+shared=$root/config/agents
+run() { "$root/scripts/setup-agents"; }
+expect_conflict() {
+  local rc=0
+  run > "$home/log" 2>&1 || rc=$?
+  [[ $rc == 3 ]] && grep -q 'Conflict:' "$home/log" || exit 1
+}
+
+mkdir -p "$HOME"/.{claude,codex}/skills
+for agent in claude codex; do
+  cp -r "$shared/skills/write-pr-description" "$HOME/.$agent/skills/"
+done
+run
+[[ -L $HOME/.claude/skills/write-pr-description ]]
+[[ -L $HOME/.agents/skills/write-pr-description ]]
+[[ ! -e $HOME/.codex/skills/write-pr-description ]]
+[[ $(find "$HOME/.local/state" -name SKILL.md | wc -l) == 2 ]]
+run > "$home/log"
+[[ ! -s $home/log ]]
+
+mkdir -p "$context"/{rules,skills/demo}
+echo private > "$context/AGENTS.md"
+echo demo > "$context/skills/demo/SKILL.md"
+run
+for target in .codex/AGENTS.md .claude/CLAUDE.md .gemini/AGENTS.md; do
+  { cat "$shared/AGENTS.md"; printf '\n\nprivate\n'; } | cmp - "$HOME/$target"
+done
+[[ -L $HOME/.claude/rules/context && -L $HOME/.agents/skills/demo ]]
+echo updated > "$context/AGENTS.md"
+run
+grep -qx updated "$HOME/.codex/AGENTS.md"
+unlink "$context/AGENTS.md"
+unlink "$context/skills/demo/SKILL.md"
+rmdir "$context/rules"
+ln -s /unmanaged "$HOME/.claude/skills/foreign"
+run
+[[ $(readlink "$HOME/.claude/CLAUDE.md") == "$shared/AGENTS.md" ]]
+[[ ! -L $HOME/.claude/rules/context && ! -L $HOME/.claude/skills/demo ]]
+[[ $(readlink "$HOME/.claude/skills/foreign") == /unmanaged ]]
+
+mkdir -p "$HOME/.claude/skills/demo" "$context/skills/write-pr-description"
+echo custom > "$HOME/.claude/skills/demo/SKILL.md"
+echo demo > "$context/skills/demo/SKILL.md"
+echo duplicate > "$context/skills/write-pr-description/SKILL.md"
+unlink "$HOME/.gemini/AGENTS.md"
+echo unmanaged > "$HOME/.gemini/AGENTS.md"
+expect_conflict
+grep -q duplicate "$home/log"
+grep -qx custom "$HOME/.claude/skills/demo/SKILL.md"
+grep -qx unmanaged "$HOME/.gemini/AGENTS.md"
+echo "setup-agents passed"
