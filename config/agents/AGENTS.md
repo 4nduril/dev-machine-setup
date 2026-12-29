@@ -30,7 +30,11 @@ No attribution of Agent authors. Neither in PR descriptions nor in commit messag
 
 ## Coding Standards
 
+Code is cheap. Big rewrites are always an option. We do not keep exisiting code that makes new features or fixes harder than they need to be. Codebases should always be in an optimal state for the requirements of today, and not encode history. Therefore, when it would be easier and result in simpler code to rewrite or delete existing code when implementing something new, we should do it. We only need to make sure behavior of the application is still valid.
+
 Strict Typescript. Prefer `type` over `interface` but follow existing convention in the same file. No `any`, use `unknown` instead. Use implicit types where possible. Don't over-annotate. Explicit return types on exports.
+
+Don't use `null` when `undefined` would suffice (almost always). Use `null` only when APIs not under our control need it. It is a mistake to use `null`: Functions that may or may not return a value can just return implicit `undefined` via `return;` which is much easier and idiomatic.
 
 Prefer functional style. For list processing e.g. use `map`, `reduce`, `filter` etc. No imperative loops unless there is a clear benefit. Prefer immutable values.
 
