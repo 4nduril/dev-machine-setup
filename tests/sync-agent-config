@@ -1,0 +1,156 @@
+#!/usr/bin/env bash
+# Real clones, real rsync, isolated homes. Replace only the SSH transport.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+sandbox=$(mktemp -d)
+export sandbox HOME=$sandbox/laptop
+trap 'find "$sandbox" -depth -delete' EXIT
+trap 'echo "Failed at line $LINENO" >&2; cat "$sandbox/log" >&2 || true' ERR
+mkdir -p "$sandbox/bin" "$HOME"
+export PATH="$sandbox/bin:$PATH"
+cat > "$sandbox/bin/ssh" <<'SSH'
+#!/usr/bin/env bash
+set -eu
+while [[ $1 == -o ]]; do shift 2; done
+case "$1" in
+  offline) echo unreachable >&2; exit 255 ;;
+  box|second) export HOME="$sandbox/$1"; shift ;;
+  *) exit 2 ;;
+esac
+cd "$HOME"
+exec bash -c "$*"
+SSH
+chmod +x "$sandbox/bin/ssh"
+
+mkdir -p "$sandbox/origin"
+cd "$sandbox/origin"
+git init -qb main
+mkdir -p config/bin
+cp -r "$root/config/agents" config/
+cp "$root/config/bin/sync-agent-config" config/bin/
+cp -r "$root/scripts" .
+git add .
+commit() { git -c user.name=test -c user.email=test@example.test commit -qam test; }
+commit
+for host in laptop box second; do
+  git clone -q . "$sandbox/$host/Code/dev-machine-setup"
+done
+cli=$HOME/Code/dev-machine-setup/config/bin/sync-agent-config
+src=$HOME/.config/agent-config
+dest=$sandbox/box/.config/agent-config
+remote=$sandbox/box/Code/dev-machine-setup
+mkdir -p "$src"/{skills/demo,rules/.git} "$HOME/.claude" "$sandbox/box/.claude" "$dest/rules"
+printf 'box  # primary\n\nsecond\n' > "$src/hosts"
+echo private > "$src/AGENTS.md"
+echo demo > "$src/skills/demo/SKILL.md"
+echo keep > "$dest/rules/local.md"
+echo hidden > "$src/rules/.git/hidden"
+echo source > "$src/rules/one rule.md"
+echo first > "$src/rules/two.md"
+echo '{"cleanupPeriodDays":50,"localOnly":true}' > "$HOME/.claude/settings.json"
+echo '{"custom":42}' > "$sandbox/box/.claude/settings.json"
+echo shared2 > config/agents/AGENTS.md
+commit
+sync_config() { "$cli" "$@" > "$sandbox/log" 2>&1; }
+expect_partial() {
+  local result=0
+  sync_config "$@" || result=$?
+  [[ $result == 1 ]] || return 1
+}
+
+sync_config --status
+grep -q 'Update rules/one rule.md' "$sandbox/log"
+[[ ! -e $dest/AGENTS.md && ! -e $sandbox/box/.local/state && ! -e $HOME/.codex ]]
+[[ $(git -C "$remote" rev-parse HEAD) != "$(git rev-parse HEAD)" ]]
+sync_config
+[[ $(git -C "$remote" rev-parse HEAD) == "$(git rev-parse HEAD)" ]]
+for host in box second; do
+  cmp "$src/AGENTS.md" "$sandbox/$host/.config/agent-config/AGENTS.md"
+  [[ -L $sandbox/$host/.claude/skills/demo ]]
+  printf 'shared2\n\n\nprivate\n' | cmp - "$sandbox/$host/.codex/AGENTS.md"
+done
+[[ ! -e $dest/hosts && ! -e $dest/rules/.git ]]
+grep -qx keep "$dest/rules/local.md"
+jq -e '.custom==42 and .cleanupPeriodDays==50 and (has("localOnly")|not)' "$sandbox/box/.claude/settings.json" >/dev/null
+sync_config
+if grep -Eq '^(Link|Unlink|Update|Delete|Conflict)' "$sandbox/log"; then exit 1; fi
+
+# Preserve simultaneous remote edits, even after a second sync and a source deletion.
+echo receiver > "$dest/rules/one rule.md"
+echo newer > "$src/rules/one rule.md"
+echo okay > "$src/rules/two.md"
+expect_partial offline box
+grep -q unreachable "$sandbox/log"
+grep -q 'Conflict: rules/one rule.md' "$sandbox/log"
+grep -qx receiver "$dest/rules/one rule.md"
+grep -qx okay "$dest/rules/two.md"
+unlink "$src/rules/one rule.md"
+expect_partial box
+grep -qx receiver "$dest/rules/one rule.md"
+echo source > "$dest/rules/one rule.md"
+sync_config box
+[[ ! -e "$dest/rules/one rule.md" ]]
+# Missing scopes are skipped, empty ones remove only managed files.
+mv "$src/rules" "$src/held"
+unlink "$src/skills/demo/SKILL.md"
+sync_config box
+[[ -f $dest/rules/two.md && ! -L $sandbox/box/.agents/skills/demo ]]
+mkdir "$src/rules"
+sync_config box
+[[ ! -e $dest/rules/two.md && -f $dest/rules/local.md ]]
+echo first > "$src/rules/local.md"
+expect_partial box
+grep -qx keep "$dest/rules/local.md"
+unlink "$src/rules/local.md"
+
+echo private2 > "$src/AGENTS.md"
+sync_config --shared-only box
+grep -qx private "$dest/AGENTS.md"
+# Deleting a received file is a local change too. An identical copy resolves it.
+unlink "$dest/AGENTS.md"
+expect_partial box
+[[ ! -e $dest/AGENTS.md ]]
+cp "$src/AGENTS.md" "$dest/"
+sync_config box
+: > "$src/AGENTS.md"
+sync_config box
+[[ $(readlink "$sandbox/box/.codex/AGENTS.md") == "$remote/config/agents/AGENTS.md" ]]
+echo private2 > "$src/AGENTS.md"
+echo '{"cleanupPeriodDays":0}' > "$HOME/.claude/settings.json"
+sync_config box
+jq -e '.cleanupPeriodDays==50' "$sandbox/box/.claude/settings.json" >/dev/null
+
+# A non-default branch and a diverged main must never be moved.
+git -C "$remote" switch -qc feature
+echo changed >> config/agents/AGENTS.md
+commit
+expect_partial box
+grep -q 'branch feature' "$sandbox/log"
+git -C "$remote" switch -q main
+(cd "$remote" && echo divergent >> config/agents/AGENTS.md && commit)
+previous=$(git -C "$remote" rev-parse HEAD)
+expect_partial box
+grep -q 'cannot fast-forward' "$sandbox/log"
+[[ $(git -C "$remote" rev-parse HEAD) == "$previous" ]]
+
+echo dirty >> "$remote/config/agents/AGENTS.md"
+expect_partial box
+grep -q 'dirty checkout' "$sandbox/log"
+grep -qx private2 "$dest/AGENTS.md"
+echo first > "$src/rules/unsafe.md"
+ln -s "$sandbox/outside" "$dest/rules/unsafe.md"
+expect_partial box
+[[ ! -e $sandbox/outside && -L $dest/rules/unsafe.md ]]
+unlink "$src/rules/unsafe.md"
+unlink "$dest/rules/unsafe.md"
+ln -s "$src/hosts" "$src/rules/leak"
+if sync_config; then exit 1; fi
+grep -q 'Only regular context files' "$sandbox/log"
+unlink "$src/rules/leak"
+echo 'bad;host' > "$src/hosts"
+if sync_config; then exit 1; fi
+grep -q 'Invalid SSH alias' "$sandbox/log"
+unlink "$src/hosts"
+sync_config
+grep -q '==> local' "$sandbox/log"
+echo 'sync-agent-config passed'

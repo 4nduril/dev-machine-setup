@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+root=$(dirname "$(dirname "$(dirname "$(realpath "$0")")")")
+# shellcheck source=scripts/setup-agents
+source "$root/scripts/setup-agents"
+# shellcheck source=scripts/sync-agent-target
+source "$root/scripts/sync-agent-target"
+
+usage() {
+  echo 'Usage: sync-agent-config [-n|--dry-run|--status] [--shared-only] [ssh-host ...]'
+}
+
+hosts=()
+shared_only=false
+for arg in "$@"; do
+  case $arg in
+    -n|--dry-run|--status) preview=true ;;
+    --shared-only) shared_only=true ;;
+    -h|--help) usage; exit 0 ;;
+    -*) usage >&2; exit 2 ;;
+    *) hosts+=("$arg") ;;
+  esac
+done
+if (( ! ${#hosts[@]} )) && [[ -f $context/hosts ]]; then
+  mapfile -t hosts < <(sed 's/#.*//;s/^[[:space:]]*//;s/[[:space:]]*$//;/^$/d' "$context/hosts")
+fi
+for host in "${hosts[@]}"; do
+  if [[ ! $host =~ ^([[:alnum:]_][[:alnum:]_.-]*@)?[[:alnum:]_][[:alnum:]_.-]*$ ]]; then
+    printf 'Invalid SSH alias: %s\n' "$host" >&2
+    exit 2
+  fi
+done
+
+scratch=$(mktemp -d)
+trap 'find "$scratch" -depth -delete' EXIT
+scopes=()
+declare -A incoming=()
+retention=''
+build_manifest() {
+  local scope key
+  for scope in AGENTS.md rules skills; do
+    if [[ ! -e $scope && ! -L $scope ]]; then continue; fi
+    if [[ -L $scope || ( $scope == AGENTS.md && ! -f $scope ) || ( $scope != AGENTS.md && ! -d $scope ) ]]; then
+      echo "Invalid context source $scope" >&2
+      exit 1
+    fi
+    scopes+=("$scope")
+    find "$scope" -name .git -prune -o ! -type d -print0 > "$scratch/paths"
+    while IFS= read -r -d '' key; do
+      if [[ -L $key || ! -f $key ]]; then
+        printf 'Only regular context files can be synchronized: %s\n' "$key" >&2
+        exit 1
+      fi
+      incoming[$key]=$(checksum "$key")
+    done < "$scratch/paths"
+  done
+}
+
+if ! $shared_only && (( ${#hosts[@]} )); then
+  if [[ -L $context ]]; then
+    echo "Refusing to send a symlinked context directory" >&2
+    exit 1
+  fi
+  if [[ -d $context ]]; then
+    cd "$context"
+    build_manifest
+  fi
+  if [[ -f $HOME/.claude/settings.json ]]; then
+    retention=$(jq -r '.cleanupPeriodDays // empty' "$HOME/.claude/settings.json")
+    if [[ ! $retention =~ ^[1-9][0-9]*$ ]]; then retention=''; fi
+  fi
+fi
+
+ssh_options=(-o BatchMode=yes -o ConnectTimeout=5)
+sync_host() {
+  host=$1 stage=''
+  local -a connect=(ssh "${ssh_options[@]}" "$host")
+  if ! $preview && (( ${#incoming[@]} )); then
+    stage=$("${connect[@]}" 'mktemp -d /tmp/sync-agent-config.XXXXXXXX')
+    [[ $stage =~ ^/tmp/sync-agent-config\.[a-zA-Z0-9]{8}$ ]] || exit 1
+    trap 'ssh "${ssh_options[@]}" "$host" "find $stage -depth -delete"' EXIT
+    printf '%s\0' "${!incoming[@]}" | rsync -pt --from0 --files-from=- \
+      -e "ssh ${ssh_options[*]}" "$context/" "$host:$stage/"
+  fi
+  # The same code runs even on a checkout predating this command. Bash quotes
+  # paths in declare -p, and no caller-side filenames enter the SSH command.
+  {
+    cat "$scratch/setup-agents" "$scratch/sync-agent-target"
+    declare -p preview scopes incoming retention stage
+    # shellcheck disable=SC2016
+    echo 'repo=$(find_checkout); run_target "$repo" receiver'
+  } | "${connect[@]}" bash -s
+}
+
+if $preview; then echo 'Read-only preview'; fi
+# Snapshot the helpers before Git can update the running checkout.
+cp "$root/scripts/"{setup-agents,sync-agent-target} "$scratch/"
+printf '==> local\n'
+result=0
+( run_target "$root" sender ) > "$scratch/local" 2>&1 &
+local_pid=$!
+if ! wait "$local_pid"; then result=1; fi
+cat "$scratch/local"
+
+pids=()
+for index in "${!hosts[@]}"; do
+  sync_host "${hosts[$index]}" > "$scratch/$index" 2>&1 &
+  pids+=("$!")
+done
+for index in "${!hosts[@]}"; do
+  printf '==> %s\n' "${hosts[$index]}"
+  status=0
+  wait "${pids[$index]}" || status=$?
+  cat "$scratch/$index"
+  if (( status )); then
+    if (( status == 255 )); then echo 'SSH connection failed'
+    else printf 'Incomplete (exit %s)\n' "$status"; fi
+    result=1
+  fi
+done
+exit "$result"

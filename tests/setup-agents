@@ -14,11 +14,14 @@ expect_conflict() {
   [[ $rc == 3 ]] && grep -q 'Conflict:' "$home/log" || exit 1
 }
 
-mkdir -p "$HOME"/.{claude,codex}/skills
+mkdir -p "$HOME"/.{claude,codex}/skills "$HOME/.local/bin"
+ln -s "$root/config/bin/push-claude-config" "$HOME/.local/bin/push-claude-config"
 for agent in claude codex; do
   cp -r "$shared/skills/write-pr-description" "$HOME/.$agent/skills/"
 done
 run
+[[ -x $HOME/.local/bin/sync-agent-config && ! -L $HOME/.local/bin/push-claude-config ]]
+[[ -L $HOME/.claude/skills/maintain-agent-config ]]
 [[ -L $HOME/.claude/skills/write-pr-description ]]
 [[ -L $HOME/.agents/skills/write-pr-description ]]
 [[ ! -e $HOME/.codex/skills/write-pr-description ]]
