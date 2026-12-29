@@ -61,50 +61,124 @@ update_checkout() {
   fi
 }
 
-# Each marker records the last successfully installed revision of one file.
-# Untracked files are never deleted. An identical first copy can be adopted.
-receive_file() {
+# Track permissions too, so a script becoming executable is an update.
+fingerprint() {
+  local hash mode
+  hash=$(checksum "$1") || return 1
+  mode=$(stat -c %a "$1") || return 1
+  printf '%s:%s' "$hash" "$mode"
+}
+
+# Plan the entire scope before writing. A conflict blocks the whole skill
+# but independent rules and other skills can still be updated.
+plan_file() {
   local key=$1 desired=${incoming[$1]-} path="$context/$1" marker="$state/checksums/$1"
-  local old='' current='' tmp
+  local old='' current=''
   if [[ -L $path || $(realpath -m "$path") != "$(realpath -m "$context")/$key" ||
         ( -e $path && ! -f $path ) ]]; then
     conflict "$key has an unmanaged link or incompatible path"
     return
   fi
   if [[ -f $marker ]]; then old=$(<"$marker"); fi
-  if [[ -f $path ]]; then current=$(checksum "$path"); fi
-  if [[ $current != "$desired" && $current != "$old" ]]; then
+  if [[ -f $path ]]; then current=$(fingerprint "$path"); fi
+  # The first version recorded only a checksum. Upgrade the marker on success.
+  if [[ $current != "$desired" && $current != "$old" && $old != "${current%%:*}" ]]; then
     conflict "$key differs on receiver, keeping local change"
     return
   fi
   if [[ $current != "$desired" ]]; then
+    if [[ -n $desired ]] && ! $preview && [[ $(fingerprint "$stage/$key") != "$desired" ]]; then
+      conflict "$key changed during transfer"
+      return
+    fi
+    changes[$key]=$current
+  fi
+  if [[ $current != "$desired" || $old != "$desired" ]]; then
+    planned+=("$key")
+  fi
+}
+
+remove_managed_file() {
+  local path=$1 root=$2
+  unlink "$path"
+  # Only prune now-empty parents of this specific file inside its scope.
+  while [[ ${path%/*} == "$root/"* ]]; do
+    path=${path%/*}
+    rmdir "$path" 2>/dev/null || break
+  done
+}
+
+apply_file() {
+  local key=$1 desired=${incoming[$1]-} path="$context/$1" marker="$state/checksums/$1" tmp
+  if [[ -n ${changes[$key]+yes} ]]; then
+    # Another editor can still write after preflight while other files are checked.
+    local current=''
+    if [[ -f $path ]]; then current=$(fingerprint "$path"); fi
+    if [[ $current != "${changes[$key]}" || -L $path ||
+          $(realpath -m "$path") != "$(realpath -m "$context")/$key" ]]; then
+      conflict "$key changed after preflight, stopping this transfer"
+      exit 3
+    fi
     if [[ -z $desired ]]; then
       printf 'Delete %s\n' "$key"
-      if ! $preview; then unlink "$path"; fi
+      if ! $preview; then remove_managed_file "$path" "$context/${key%%/*}"; fi
     else
       printf 'Update %s\n' "$key"
       if ! $preview; then
         mkdir -p "$(dirname "$path")"
         tmp=$(mktemp "$(dirname "$path")/.sync.XXXXXXXX")
         cp --preserve=mode "$stage/$key" "$tmp"
-        if [[ $(checksum "$tmp") != "$desired" ]]; then
-          unlink "$tmp"
-          conflict "$key changed during transfer"
-          return
-        fi
         mv -T "$tmp" "$path"
       fi
     fi
   fi
-  if $preview || [[ $old == "$desired" ]]; then return; fi
+  if $preview; then return; fi
   if [[ -z $desired ]]; then
-    unlink "$marker"
+    remove_managed_file "$marker" "$state/checksums/${key%%/*}"
   else
     mkdir -p "$(dirname "$marker")"
     tmp=$(mktemp "$state/checksum.XXXXXXXX")
     printf '%s\n' "$desired" > "$tmp"
     mv -T "$tmp" "$marker"
   fi
+}
+
+receive_scope() {
+  local scope=$1 checks="$state/checksums" marker key name before
+  local -a keys=() planned=()
+  local -A changes=() blocked=()
+  if [[ -e $checks/$scope ]]; then
+    while IFS= read -r -d '' marker; do
+      key=${marker#"$checks/"}
+      case $key in *.swo|*.swp|*~) continue ;; esac
+      if [[ -z ${incoming[$key]+yes} ]]; then keys+=("$key"); fi
+    done < <(find "$checks/$scope" -type f -print0)
+  fi
+  for key in "${!incoming[@]}"; do
+    if [[ $key == "$scope" || $key == "$scope/"* ]]; then keys+=("$key"); fi
+  done
+  for key in "${keys[@]}"; do
+    before=$conflicts
+    plan_file "$key"
+    if [[ $key == skills/*/* ]]; then
+      name=${key#skills/}
+      name=${name%%/*}
+      if (( conflicts != before )); then
+        blocked[$name]=yes
+      elif [[ ! -d $checks/skills/$name && -f $context/skills/$name/SKILL.md &&
+              -n ${changes[$key]+yes} && -z ${blocked[$name]-} ]]; then
+        conflict "skills/$name already exists on the receiver"
+        blocked[$name]=yes
+      fi
+    fi
+  done
+  for key in "${planned[@]}"; do
+    if [[ $key == skills/*/* ]]; then
+      name=${key#skills/}
+      [[ -z ${blocked[${name%%/*}]-} ]] || continue
+    fi
+    apply_file "$key"
+  done
 }
 
 # Check before staging private files, then again under the receiver lock.
@@ -116,8 +190,7 @@ check_sender() {
 }
 
 receive_context() {
-  local scope marker key
-  local checks="$state/checksums"
+  local scope
   if [[ -L $context ]]; then conflict "refusing to write through $context symlink"; return; fi
   for scope in "${scopes[@]}"; do
     if [[ -L $context/$scope ]]; then conflict "$scope is a symlink"; continue; fi
@@ -128,15 +201,7 @@ receive_context() {
       fi
       if ! $preview; then mkdir -p "$context/$scope"; fi
     fi
-    if [[ -e $checks/$scope ]]; then
-      while IFS= read -r -d '' marker; do
-        key=${marker#"$checks/"}
-        if [[ -z ${incoming[$key]+yes} ]]; then receive_file "$key"; fi
-      done < <(find "$checks/$scope" -type f -print0)
-    fi
-    for key in "${!incoming[@]}"; do
-      if [[ $key == "$scope" || $key == "$scope/"* ]]; then receive_file "$key"; fi
-    done
+    receive_scope "$scope"
   done
 }
 
@@ -195,6 +260,7 @@ run_target() {
     stage="$HOME/$stage"
     receive_context
   fi
+  if $preview; then echo 'Links and counts below reflect currently installed sources, before updates.'; fi
   setup_agents "$repo"
   if [[ $2 == receiver ]]; then update_retention; fi
   if $preview; then

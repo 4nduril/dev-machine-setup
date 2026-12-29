@@ -268,20 +268,26 @@ A dirty, divergent or non-default checkout keeps its current revision. Private
 sync can still proceed. Hosts run in parallel. Conflicts and unavailable hosts
 produce a nonzero exit so you can retry after resolving them. Preview compares
 the current files and Git revisions without fetching or installing anything.
+Link checks and counts use the sources already on each machine, so newly
+transferred skills appear in those counts on the next run.
 
 The only private sources are `AGENTS.md`, `rules/` and `skills/` under
 `~/.config/agent-config/` plus a positive `cleanupPeriodDays` from Claude's
-settings. Other settings, the hosts list and `.git` stay local. Keep regular
+settings. Other settings, the hosts list, `.git`, Vim swap files
+(`*.swp`, `*.swo`) and `*~` backups stay local. Keep regular
 files in the context. Symlinks within those sources stop the transfer.
 A missing source leaves that category alone. An empty directory removes
 previously synchronized files in that category. To clear context instructions
 on receivers, sync an empty `AGENTS.md`. This restores the direct shared link.
 
 Rsync stages incoming files outside the live configuration. The receiver
-compares each file against the SHA-256 checksum recorded on its last successful
-sync under `~/.local/state/sync-agent-config/checksums/`. It adopts identical
+compares each file against the SHA-256 checksum and permissions recorded
+on its last successful sync under `~/.local/state/sync-agent-config/checksums/`. It adopts identical
 copies and never deletes untracked files. Changes and deletions made on a
-receiver cause a conflict if an update would overwrite them. Compare the
+receiver cause a conflict if an update would overwrite them. A conflict
+detected during preflight skips the entire affected skill. Other skills and
+individual rules can still update. File replacements are atomic individually,
+so retry after an interruption to finish an incomplete transfer. Compare the
 copies, incorporate wanted changes on the sender and make the receiver match
 either the last synced version or the new source before retrying. Back up
 private sources separately. Synchronization is one-way.

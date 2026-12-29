@@ -47,13 +47,13 @@ build_manifest() {
       exit 1
     fi
     scopes+=("$scope")
-    find "$scope" -name .git -prune -o ! -type d -print0 > "$scratch/paths"
+    find "$scope" -name .git -prune -o ! -type d ! -name '*.swp' ! -name '*.swo' ! -name '*~' -print0 > "$scratch/paths"
     while IFS= read -r -d '' key; do
       if [[ -L $key || ! -f $key ]]; then
         printf 'Only regular context files can be synchronized: %s\n' "$key" >&2
         exit 1
       fi
-      incoming[$key]=$(checksum "$key")
+      incoming[$key]=$(fingerprint "$key")
     done < "$scratch/paths"
   done
 }
