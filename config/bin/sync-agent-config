@@ -100,8 +100,23 @@ printf '==> local\n'
 result=0
 ( run_target "$root" sender ) > "$scratch/local" 2>&1 &
 local_pid=$!
-if ! wait "$local_pid"; then result=1; fi
+status=0
+wait "$local_pid" || status=$?
 cat "$scratch/local"
+if (( status == 75 )); then
+  if [[ -n ${SYNC_AGENT_RESTARTED:-} ]]; then
+    echo 'Sync code changed during update. Resolve any conflicts and run sync again.' >&2
+    exit 1
+  fi
+  echo 'Restarting with updated sync code'
+  find "$scratch" -depth -delete
+  trap - EXIT
+  export SYNC_AGENT_RESTARTED=1
+  exec "$root/config/bin/sync-agent-config" "$@"
+elif (( status )); then
+  printf 'Incomplete (exit %s)\n' "$status"
+  result=1
+fi
 
 pids=()
 for index in "${!hosts[@]}"; do

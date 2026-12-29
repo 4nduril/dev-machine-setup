@@ -243,7 +243,12 @@ sync-agent-config host1 host2      # override the list for this run
 sync-agent-config --shared-only    # skip private transfers and retention
 ```
 
-The command updates a clean default branch by fast-forward only. It discovers
+The command updates a clean default branch by fast-forward only. It follows
+changes to initialized submodules, leaving desktop-only plugins uninitialized
+on remote machines. When the update changes the sync code, the sender
+restarts once with the new version before distributing private files.
+
+It discovers
 the remote checkout from installed Git or instruction links, then tries
 `~/Code/dev-machine-setup`, `~/dev-machine-setup` and the Coder dotfiles path.
 A dirty, divergent or non-default checkout keeps its current revision. Private
