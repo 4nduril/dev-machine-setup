@@ -14,7 +14,7 @@ set -eu
 while [[ $1 == -o ]]; do shift 2; done
 case "$1" in
   offline) echo unreachable >&2; exit 255 ;;
-  box|second) export HOME="$sandbox/$1"; shift ;;
+  box|second|empty) export HOME="$sandbox/$1"; shift ;;
   *) exit 2 ;;
 esac
 cd "$HOME"
@@ -90,6 +90,10 @@ for mode in --status --apply; do
 done
 grep -qx private "$dest/AGENTS.md"
 grep -qx first "$dest/rules/two.md"
+mkdir -p "$sandbox/empty"
+expect_partial empty
+grep -q 'Cannot locate dev-machine-setup checkout' "$sandbox/log"
+[[ ! -e $sandbox/empty/.config/agent-config ]]
 banner=yes expect_partial box
 grep -q 'Unexpected SSH output' "$sandbox/log"
 [[ -z $(find "$sandbox/box/.local/state" -name 'transfer-*') ]]
@@ -139,6 +143,49 @@ grep -qx two "$remote/plugin/version"
 [[ -z $(git -C "$remote" status --porcelain) ]]
 sync_config box
 
+# An edited supporting file blocks an entire skill, including deletions.
+echo helper > "$src/skills/demo/run"
+echo backup > "$src/skills/demo/old~"
+echo swap > "$src/rules/.edit.swp"
+sync_config box
+[[ ! -e $dest/skills/demo/old~ && ! -e $dest/rules/.edit.swp ]]
+# Upgrade a content-only marker from a previous installation.
+marker=$sandbox/box/.local/state/sync-agent-config/checksums/skills/demo/run
+sed -i 's/:.*$//' "$marker"
+sync_config box
+grep -q ':' "$marker"
+chmod +x "$src/skills/demo/run"
+sync_config box
+[[ -x $dest/skills/demo/run ]]
+echo local > "$dest/skills/demo/run"
+echo revision > "$src/skills/demo/SKILL.md"
+echo added > "$src/skills/demo/new"
+echo separate > "$src/rules/test.md"
+expect_partial box
+grep -qx demo "$dest/skills/demo/SKILL.md"
+[[ ! -e $dest/skills/demo/new ]]
+grep -qx separate "$dest/rules/test.md"
+unlink "$src/skills/demo/run"
+expect_partial box
+grep -qx demo "$dest/skills/demo/SKILL.md"
+grep -qx local "$dest/skills/demo/run"
+echo helper > "$dest/skills/demo/run"
+sync_config box
+grep -qx revision "$dest/skills/demo/SKILL.md"
+[[ ! -e $dest/skills/demo/run ]]
+unlink "$src/skills/demo/new"
+
+# Identical entrypoints alone do not authorize adding files to a local skill.
+mkdir -p "$src/skills/existing" "$dest/skills/existing"
+echo entry > "$src/skills/existing/SKILL.md"
+echo entry > "$dest/skills/existing/SKILL.md"
+echo added > "$src/skills/existing/extra"
+expect_partial box
+[[ ! -e $dest/skills/existing/extra ]]
+mv "$src/skills/existing" "$sandbox/existing"
+sync_config box
+grep -qx entry "$dest/skills/existing/SKILL.md"
+
 # Preserve simultaneous remote edits, even after a second sync and a source deletion.
 echo receiver > "$dest/rules/one rule.md"
 echo newer > "$src/rules/one rule.md"
@@ -158,7 +205,7 @@ sync_config box
 mv "$src/rules" "$src/held"
 unlink "$src/skills/demo/SKILL.md"
 sync_config box
-[[ -f $dest/rules/two.md && ! -L $sandbox/box/.agents/skills/demo ]]
+[[ -f $dest/rules/two.md && ! -L $sandbox/box/.agents/skills/demo && ! -d $dest/skills/demo ]]
 mkdir "$src/rules"
 sync_config box
 [[ ! -e $dest/rules/two.md && -f $dest/rules/local.md ]]
