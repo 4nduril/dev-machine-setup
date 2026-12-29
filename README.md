@@ -242,6 +242,13 @@ Blank lines and `#` comments are fine. List only machines allowed to receive
 this context. Each laptop has its own private list. With no hosts the command
 only updates the local installation.
 
+Use one sender per receiver. On the first private sync, the receiver records
+the laptop's random `sender-id` in `~/.local/state/sync-agent-config/received-from`.
+Other laptops can still use `--shared-only`. When replacing a laptop, restore
+its original `~/.local/state/sync-agent-config/sender-id` together with the
+private sources. This check prevents accidental overwrites. SSH controls
+access. Keep non-interactive login shells silent so rsync can work.
+
 ```bash
 sync-agent-config --status         # read-only preview, also -n or --dry-run
 sync-agent-config                  # local checkout plus all listed hosts
