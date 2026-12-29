@@ -75,6 +75,26 @@ jq -e '.custom==42 and .cleanupPeriodDays==50 and (has("localOnly")|not)' "$sand
 sync_config
 if grep -Eq '^(Link|Unlink|Update|Delete|Conflict)' "$sandbox/log"; then exit 1; fi
 
+# Only initialized plugins follow the fast-forward. Invoke the new helper
+# immediately and preserve explicit host selection across the restart.
+git init -qb main "$sandbox/plugin"
+(cd "$sandbox/plugin" && echo one > version && git add version && commit)
+git -c protocol.file.allow=always submodule add -q "$sandbox/plugin" plugin
+commit
+sync_config
+[[ ! -e $remote/plugin/version ]]
+git -C "$remote" -c protocol.file.allow=always submodule update -q --init
+(cd "$sandbox/plugin" && echo two > version && commit)
+git -C plugin pull -q --ff-only origin main
+sed -i '/^setup_agents() {/a\  echo refreshed-helper' scripts/setup-agents
+commit
+sync_config box
+[[ $(grep -c ^refreshed-helper "$sandbox/log") == 2 ]]
+[[ ! -e $HOME/Code/dev-machine-setup/plugin/version ]]
+grep -qx two "$remote/plugin/version"
+[[ -z $(git -C "$remote" status --porcelain) ]]
+sync_config box
+
 # Preserve simultaneous remote edits, even after a second sync and a source deletion.
 echo receiver > "$dest/rules/one rule.md"
 echo newer > "$src/rules/one rule.md"

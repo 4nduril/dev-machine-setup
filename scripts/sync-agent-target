@@ -47,6 +47,15 @@ update_checkout() {
   elif git fetch --quiet origin "$default" && git merge-base --is-ancestor HEAD FETCH_HEAD &&
     git merge --quiet --ff-only FETCH_HEAD; then
     printf 'Git %s updated %.10s -> %.10s\n' "$branch" "$head" "$(git rev-parse HEAD)"
+    # Remote profiles intentionally leave desktop-only plugins uninitialized.
+    if [[ -f .gitmodules ]] && ! git submodule update --recursive; then
+      conflict 'submodule update failed, check git submodule status and retry git submodule update --recursive'
+    fi
+    if [[ $1 == sender ]] && ! git diff --quiet "$head" HEAD -- \
+        config/bin/sync-agent-config scripts/setup-agents scripts/sync-agent-target; then
+      # Signal the parent before the old helper processes any configuration.
+      exit 75
+    fi
   else
     conflict "cannot fast-forward $branch"
   fi
@@ -155,7 +164,7 @@ run_target() {
     flock -n 9 || { echo 'Another sync is running' >&2; exit 1; }
   fi
   cd "$repo"
-  update_checkout
+  update_checkout "$2"
   if [[ $2 == receiver ]]; then
     receive_context
     update_retention
