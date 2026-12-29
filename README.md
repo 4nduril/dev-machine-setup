@@ -15,7 +15,7 @@ This repo manages:
 - Kitty
 - Git defaults
 - EditorConfig, ESLint, and TypeScript home defaults
-- shared coding-agent rules for Claude Code and Codex
+- shared coding-agent rules for Claude Code, Codex, and Gemini
 - a `push-claude-config` script that syncs the local `~/.claude/CLAUDE.md`,
   `~/.claude/rules/` and `~/.claude/skills/` to remote boxes over SSH, and
   copies the transcript retention setting `cleanupPeriodDays` into their
@@ -196,11 +196,12 @@ Prettier and Vitest are templates only.
 
 `config/agents/AGENTS.md` holds the general working agreement for coding agents
 — git and PR rules, the definition of done, testing expectations, and shared
-code conventions. It is deployed to both agent locations as symlinks to the same
+code conventions. It is deployed to each agent location as a symlink to the same
 file:
 
 - `~/.codex/AGENTS.md` (Codex)
 - `~/.claude/CLAUDE.md` (Claude Code)
+- `~/.gemini/AGENTS.md` (Gemini)
 
 Keep it tool-agnostic and repo-agnostic. Project-specific guidance belongs in an
 `AGENTS.md` in that project, which takes precedence on conflict.

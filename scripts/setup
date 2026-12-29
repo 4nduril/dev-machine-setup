@@ -311,6 +311,7 @@ deploy_configs() {
     "$repo_root/config/vim/.vim|$HOME/.vim"
     "$repo_root/config/agents/AGENTS.md|$HOME/.codex/AGENTS.md"
     "$repo_root/config/agents/AGENTS.md|$HOME/.claude/CLAUDE.md"
+    "$repo_root/config/agents/AGENTS.md|$HOME/.gemini/AGENTS.md"
   )
 
   # The bash config is desktop-only on purpose: remote boxes typically get a
