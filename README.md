@@ -69,6 +69,12 @@ Install `nvm` separately on Ubuntu before rerunning setup. On some Ubuntu
 releases, the `bat` package exposes `batcat`; the shell config handles either
 command.
 
+Both profiles check for optional sync tools. For agent sync install
+`openssh rsync jq` on Arch or `openssh-client rsync jq` on Ubuntu.
+The receiver must already be reachable over SSH. A missing jq or malformed
+Claude settings file reports a conflict and skips retention updates while
+instruction and skill updates continue.
+
 The remote profile requires only `git bash vim zsh curl ca-certificates`.
 `ripgrep fzf bat lsd zoxide btop gh` are optional there. Setup runs without them,
 and the shell config wires up the ones it uses when they are present. On remote

@@ -88,6 +88,12 @@ detect_os_family() {
 print_package_instructions() {
   local os_family="$1"
 
+  log "For agent sync, install rsync and jq on both machines."
+  case "$os_family" in
+    arch) log "  sudo pacman -S --needed openssh rsync jq" ;;
+    ubuntu) log "  sudo apt install openssh-client rsync jq" ;;
+  esac
+
   if [[ "$profile" == "remote" ]]; then
     log "Required system packages (remote profile):"
     case "$os_family" in
@@ -171,6 +177,9 @@ check_requirements() {
   command -v vim > /dev/null 2>&1 || missing+=("vim")
   command -v zsh > /dev/null 2>&1 || missing+=("zsh")
   command -v curl > /dev/null 2>&1 || missing+=("curl")
+  command -v ssh > /dev/null 2>&1 || optional_missing+=("ssh (agent sync)")
+  command -v rsync > /dev/null 2>&1 || optional_missing+=("rsync (agent sync)")
+  command -v jq > /dev/null 2>&1 || optional_missing+=("jq (Claude retention)")
 
   if [[ "$profile" == "desktop" ]]; then
     command -v kitty > /dev/null 2>&1 || missing+=("kitty")

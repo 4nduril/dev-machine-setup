@@ -132,21 +132,35 @@ receive_context() {
   done
 }
 
+read_retention() {
+  jq -ers 'if length == 1 and (.[0] | type) == "object"
+    then (.[0].cleanupPeriodDays // "unset")
+    else error("expected one settings object") end' "$1"
+}
+
 update_retention() {
   local file="$HOME/.claude/settings.json" input=/dev/null tmp current=''
   if [[ -z $retention ]]; then return; fi
+  if ! command -v jq >/dev/null; then conflict "install jq to update cleanupPeriodDays"; return; fi
   if [[ -L $file ]]; then conflict "settings.json is a symlink"; return; fi
   if [[ -f $file ]]; then
     input=$file
-    current=$(jq -er 'if type == "object" then (.cleanupPeriodDays // "unset") else error("invalid settings") end' "$file")
+    if ! current=$(read_retention "$file"); then
+      conflict "cannot read $file with jq, skipping cleanupPeriodDays"
+      return
+    fi
   fi
   if [[ $current == "$retention" ]]; then return; fi
   printf 'cleanupPeriodDays: %s -> %s\n' "${current:-unset}" "$retention"
   if ! $preview; then
     mkdir -p "$HOME/.claude"
     tmp=$(mktemp "$HOME/.claude/.settings.XXXXXXXX")
-    jq -s --argjson days "$retention" 'if length > 1 then error("invalid settings") else (.[0] // {}) | .cleanupPeriodDays = $days end' "$input" > "$tmp"
-    mv -T "$tmp" "$file"
+    if jq -s --argjson days "$retention" 'if length > 1 then error("invalid settings") else (.[0] // {}) | .cleanupPeriodDays = $days end' "$input" > "$tmp"; then
+      mv -T "$tmp" "$file"
+    else
+      unlink "$tmp"
+      conflict "cannot update $file, skipping cleanupPeriodDays"
+    fi
   fi
 }
 
@@ -167,9 +181,9 @@ run_target() {
   update_checkout "$2"
   if [[ $2 == receiver ]]; then
     receive_context
-    update_retention
   fi
   setup_agents "$repo"
+  if [[ $2 == receiver ]]; then update_retention; fi
   if $preview; then
     printf 'Shared skills: %s, context skills: %s, Claude rules: %s\n' \
       "$(count_files "$repo/config/agents/skills" SKILL.md)" \

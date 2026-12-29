@@ -18,6 +18,7 @@ case "$1" in
   *) exit 2 ;;
 esac
 cd "$HOME"
+if [[ -n ${receiver_path:-} ]]; then export PATH=$receiver_path; fi
 exec bash -c "$*"
 SSH
 chmod +x "$sandbox/bin/ssh"
@@ -74,6 +75,31 @@ grep -qx keep "$dest/rules/local.md"
 jq -e '.custom==42 and .cleanupPeriodDays==50 and (has("localOnly")|not)' "$sandbox/box/.claude/settings.json" >/dev/null
 sync_config
 if grep -Eq '^(Link|Unlink|Update|Delete|Conflict)' "$sandbox/log"; then exit 1; fi
+
+# Retention is independent of deploying instructions and links.
+settings=$sandbox/box/.claude/settings.json
+cp "$settings" "$sandbox/settings"
+echo broken > "$settings"
+echo receiver-check > "$src/AGENTS.md"
+expect_partial box
+grep -qx broken "$settings"
+grep -qx receiver-check "$sandbox/box/.claude/CLAUDE.md"
+mkdir -p "$sandbox/nojq"
+printf '#!/bin/sh\nexit 127\n' > "$sandbox/nojq/jq"
+chmod +x "$sandbox/nojq/jq"
+unlink "$settings"
+echo jq-check > "$src/AGENTS.md"
+receiver_path="$sandbox/nojq:$PATH" expect_partial box
+grep -q 'skipping cleanupPeriodDays' "$sandbox/log"
+grep -qx jq-check "$sandbox/box/.claude/CLAUDE.md"
+[[ ! -e $settings ]]
+mv "$sandbox/settings" "$settings"
+echo broken > "$HOME/.claude/settings.json"
+echo private > "$src/AGENTS.md"
+expect_partial box
+grep -qx private "$HOME/.codex/AGENTS.md"
+grep -qx private "$sandbox/box/.claude/CLAUDE.md"
+echo '{"cleanupPeriodDays":50}' > "$HOME/.claude/settings.json"
 
 # Only initialized plugins follow the fast-forward. Invoke the new helper
 # immediately and preserve explicit host selection across the restart.
