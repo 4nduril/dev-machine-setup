@@ -309,9 +309,6 @@ deploy_configs() {
     "$repo_root/config/editorconfig/.editorconfig|$HOME/.editorconfig"
     "$repo_root/config/vim/.vimrc|$HOME/.vimrc"
     "$repo_root/config/vim/.vim|$HOME/.vim"
-    "$repo_root/config/agents/AGENTS.md|$HOME/.codex/AGENTS.md"
-    "$repo_root/config/agents/AGENTS.md|$HOME/.claude/CLAUDE.md"
-    "$repo_root/config/agents/AGENTS.md|$HOME/.gemini/AGENTS.md"
   )
 
   # The bash config is desktop-only on purpose: remote boxes typically get a
@@ -577,7 +574,7 @@ report_gh_auth() {
 }
 
 main() {
-  local os_family
+  local os_family status
 
   parse_args "$@"
   os_family="$(detect_os_family)"
@@ -589,6 +586,11 @@ main() {
 
   init_submodules
   deploy_configs
+  "$script_dir/setup-agents" || {
+    status=$?
+    if [[ $status != 3 ]]; then exit "$status"; fi
+    warn "Check the agent configuration conflicts above."
+  }
   write_git_identity
 
   if [[ "$profile" == "desktop" ]]; then

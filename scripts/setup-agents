@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+# Also streamed to older machines by sync-agent-config during their first update.
+set -euo pipefail
+
+context="$HOME/.config/agent-config"
+state="$HOME/.local/state/sync-agent-config"
+preview=false
+conflicts=0
+
+conflict() {
+  printf 'Conflict: %s\n' "$*" >&2
+  conflicts=$((conflicts + 1))
+}
+
+# Manage only links with a known destination. This leaves plugins, Coder dotfiles,
+# and machine-local additions alone, including links with the same basename.
+manage_link() {
+  local target=$1 desired=$2 previous=$3 actual=''
+  if [[ -L $target ]]; then
+    actual=$(readlink "$target")
+    [[ $actual != "$desired" ]] || return 0
+    if [[ $actual != "$previous" ]]; then
+      [[ -z $desired ]] || conflict "$target links elsewhere"
+      return 0
+    fi
+  elif [[ -e $target ]]; then
+    [[ -z $desired ]] || conflict "$target already exists"
+    return 0
+  elif [[ -z $desired ]]; then
+    return 0
+  fi
+  if [[ -z $desired ]]; then
+    printf 'Unlink %s\n' "$target"
+    if ! $preview; then unlink "$target"; fi
+  else
+    printf 'Link %s -> %s\n' "$target" "$desired"
+    if ! $preview; then
+      mkdir -p "$(dirname "$target")"
+      if [[ -n $actual ]]; then ln -sfnT "$desired" "$target"
+      else ln -sT "$desired" "$target"; fi
+    fi
+  fi
+}
+
+setup_instructions() {
+  local base="$shared/AGENTS.md" generated="$state/AGENTS.md" desired previous tmp target
+  desired=$base
+  previous=$generated
+  if [[ -s $context/AGENTS.md ]]; then
+    desired=$generated
+    previous=$base
+    if ! $preview; then
+      mkdir -p "$state"
+      tmp=$(mktemp "$state/instructions.XXXXXXXX")
+      { cat "$base"; printf '\n\n'; cat "$context/AGENTS.md"; } > "$tmp"
+      if cmp -s "$tmp" "$generated"; then rm "$tmp"
+      else mv -T "$tmp" "$generated"; fi
+    fi
+  fi
+  for target in "$HOME/.codex/AGENTS.md" "$HOME/.claude/CLAUDE.md" "$HOME/.gemini/AGENTS.md"; do
+    manage_link "$target" "$desired" "$previous"
+  done
+  desired=''
+  if [[ -d $context/rules ]]; then desired="$context/rules"; fi
+  manage_link "$HOME/.claude/rules/context" "$desired" "$context/rules"
+}
+
+# Older installations have two independent copies. Keep a backup before
+# adopting an identical copy and leave a modified one for manual resolution.
+is_original_pr_skill() {
+  local files=("$1"/*)
+  # The first portable version omits a machine-specific example from the
+  # pre-migration copy. Accept only the exact old file, without extra files.
+  [[ ${1##*/} == write-pr-description && ${#files[@]} == 1 &&
+    -f $1/SKILL.md && ! -L $1/SKILL.md &&
+    -z $(find "$1" -mindepth 1 -maxdepth 1 ! -name SKILL.md -print -quit) &&
+    $(sha256sum < "$1/SKILL.md") == c3da68c68a55d8cb9d735ad7be399265daa37e45f0da277e2ac40c90c9a8b699* ]]
+}
+
+adopt_copy() {
+  local target=$1 source=$2 backup
+  if [[ ! -d $target || -L $target ]]; then return 0; fi
+  if ! diff -qr --no-dereference "$source" "$target" >/dev/null && ! is_original_pr_skill "$target"; then
+    conflict "$target differs from $source"
+    return 1
+  fi
+  printf 'Back up existing copy %s\n' "$target"
+  if ! $preview; then
+    mkdir -p "$state/backups"
+    backup=$(mktemp -d "$state/backups/skill.XXXXXXXX")
+    mv -T "$target" "$backup/${target##*/}"
+    printf 'Saved in %s\n' "$backup"
+  fi
+}
+
+setup_skills() {
+  local source name target root actual
+  local -A skills=()
+  for source in "$shared"/skills/* "$context"/skills/*; do
+    [[ -f $source/SKILL.md ]] || continue
+    name=${source##*/}
+    if [[ -n ${skills[$name]:-} || $name == synced ]]; then
+      conflict "duplicate or reserved skill $name"
+      skills[$name]=skip
+    else
+      skills[$name]=$source
+    fi
+  done
+
+  for root in "$HOME/.agents/skills" "$HOME/.claude/skills"; do
+    for target in "$root"/*; do
+      [[ -L $target ]] || continue
+      name=${target##*/}
+      [[ -z ${skills[$name]:-} ]] || continue
+      actual=$(readlink "$target")
+      if [[ $actual == "$shared/skills/$name" || $actual == "$context/skills/$name" ]]; then
+        manage_link "$target" '' "$actual"
+      fi
+    done
+    for name in "${!skills[@]}"; do
+      source=${skills[$name]}
+      [[ $source != skip ]] || continue
+      target="$root/$name"
+      if [[ -d $target && ! -L $target ]]; then
+        adopt_copy "$target" "$source" || continue
+        if $preview; then continue; fi
+      fi
+      manage_link "$target" "$source" ''
+      if [[ $root == "$HOME/.agents/skills" && $(readlink "$target" || :) == "$source" ]]; then
+        adopt_copy "$HOME/.codex/skills/$name" "$source" || continue
+      fi
+    done
+  done
+}
+
+setup_agents() {
+  local shared="$1/config/agents"
+  [[ -f $shared/AGENTS.md ]] || { echo "Missing $shared/AGENTS.md" >&2; exit 1; }
+  setup_instructions
+  setup_skills
+}
+
+if [[ ${BASH_SOURCE[0]:-} == "$0" ]]; then
+  setup_agents "$(dirname "$(dirname "$(realpath "$0")")")"
+  if (( conflicts )); then exit 3; fi
+fi
