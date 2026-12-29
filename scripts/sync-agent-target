@@ -52,12 +52,6 @@ update_checkout() {
   fi
 }
 
-checksum() {
-  local hash
-  hash=$(sha256sum < "$1") || return 1
-  printf '%s' "${hash%% *}"
-}
-
 # Each marker records the last successfully installed revision of one file.
 # Untracked files are never deleted. An identical first copy can be adopted.
 receive_file() {
