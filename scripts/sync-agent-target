@@ -107,6 +107,14 @@ receive_file() {
   fi
 }
 
+# Check before staging private files, then again under the receiver lock.
+check_sender() {
+  if [[ -e $state/received-from && $(<"$state/received-from") != "$sender_id" ]]; then
+    echo 'Conflict: private context belongs to a different sender' >&2
+    return 1
+  fi
+}
+
 receive_context() {
   local scope marker key
   local checks="$state/checksums"
@@ -179,7 +187,12 @@ run_target() {
   fi
   cd "$repo"
   update_checkout "$2"
-  if [[ $2 == receiver ]]; then
+  if [[ $2 == receiver && -n $sender_id ]]; then
+    check_sender
+    if ! $preview && [[ ! -e $state/received-from ]]; then
+      printf '%s\n' "$sender_id" > "$state/received-from"
+    fi
+    stage="$HOME/$stage"
     receive_context
   fi
   setup_agents "$repo"

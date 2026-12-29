@@ -37,6 +37,7 @@ trap 'find "$scratch" -depth -delete' EXIT
 scopes=()
 declare -A incoming=()
 retention=''
+sender_id=''
 build_manifest() {
   local scope key
   for scope in AGENTS.md rules skills; do
@@ -76,14 +77,50 @@ if ! $shared_only && (( ${#hosts[@]} )); then
   fi
 fi
 
+# Keep the identity outside the synchronized tree. A fresh preview has no
+# identity yet and must not silently match an already claimed destination.
+if (( ${#scopes[@]} )) || [[ -n $retention ]]; then
+  sender_id=new
+  if [[ ! -e $state/sender-id ]] && ! $preview; then
+    mkdir -p "$state"
+    id_file=$(mktemp "$state/id.XXXXXXXX")
+    cat /proc/sys/kernel/random/uuid > "$id_file"
+    ln -T "$id_file" "$state/sender-id" || [[ -f $state/sender-id ]]
+    unlink "$id_file"
+  fi
+  if [[ -f $state/sender-id ]]; then
+    sender_id=$(<"$state/sender-id")
+    [[ $sender_id =~ ^[0-9a-f-]{36}$ ]] || { echo "Invalid sender-id in $state" >&2; exit 1; }
+  fi
+fi
+
 ssh_options=(-o BatchMode=yes -o ConnectTimeout=5)
 sync_host() {
   host=$1 stage=''
   local -a connect=(ssh "${ssh_options[@]}" "$host")
   if ! $preview && (( ${#incoming[@]} )); then
-    stage=$("${connect[@]}" 'mktemp -d /tmp/sync-agent-config.XXXXXXXX')
-    [[ $stage =~ ^/tmp/sync-agent-config\.[a-zA-Z0-9]{8}$ ]] || exit 1
-    trap 'ssh "${ssh_options[@]}" "$host" "find $stage -depth -delete"' EXIT
+    # Choose the path locally so we can clean up even if the remote shell
+    # prints a banner. Any such output also breaks the rsync protocol.
+    stage=".local/state/sync-agent-config/transfer-$(cat /proc/sys/kernel/random/uuid)"
+    local response
+    response=$({
+      declare -f check_sender
+      declare -p sender_id stage
+      cat <<'PREPARE'
+set -eu
+state=$HOME/.local/state/sync-agent-config
+check_sender
+command -v rsync >/dev/null || { echo 'Install rsync on the receiver' >&2; exit 1; }
+umask 077
+mkdir -p "$state"
+mkdir "$HOME/$stage"
+PREPARE
+    } | "${connect[@]}" bash -s)
+    trap 'ssh "${ssh_options[@]}" "$host" "find \"\$HOME/$stage\" -depth -delete" >/dev/null' EXIT
+    if [[ -n $response ]]; then
+      echo 'Unexpected SSH output. Silence login banners for non-interactive shells before using rsync.' >&2
+      exit 1
+    fi
     printf '%s\0' "${!incoming[@]}" | rsync -pt --from0 --files-from=- \
       -e "ssh ${ssh_options[*]}" "$context/" "$host:$stage/"
   fi
@@ -91,7 +128,7 @@ sync_host() {
   # paths in declare -p, and no caller-side filenames enter the SSH command.
   {
     cat "$scratch/setup-agents" "$scratch/sync-agent-target"
-    declare -p preview scopes incoming retention stage
+    declare -p preview scopes incoming retention stage sender_id
     # shellcheck disable=SC2016
     echo 'repo=$(find_checkout); run_target "$repo" receiver'
   } | "${connect[@]}" bash -s
