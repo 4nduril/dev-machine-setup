@@ -67,8 +67,12 @@ if ! $shared_only && (( ${#hosts[@]} )); then
     build_manifest
   fi
   if [[ -f $HOME/.claude/settings.json ]]; then
-    retention=$(jq -r '.cleanupPeriodDays // empty' "$HOME/.claude/settings.json")
-    if [[ ! $retention =~ ^[1-9][0-9]*$ ]]; then retention=''; fi
+    if ! retention=$(read_retention "$HOME/.claude/settings.json"); then
+      conflict "cannot read local Claude settings with jq, skipping cleanupPeriodDays"
+      retention=''
+    elif [[ ! $retention =~ ^[1-9][0-9]*$ ]]; then
+      retention=''
+    fi
   fi
 fi
 
