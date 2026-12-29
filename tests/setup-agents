@@ -37,7 +37,18 @@ for target in .codex/AGENTS.md .claude/CLAUDE.md .gemini/AGENTS.md; do
   { cat "$shared/AGENTS.md"; printf '\n\nprivate\n'; } | cmp - "$HOME/$target"
 done
 [[ -L $HOME/.claude/rules/context && -L $HOME/.agents/skills/demo ]]
+generated=$HOME/.local/state/sync-agent-config/AGENTS.md
+[[ $(stat -c %a "$generated") == 400 ]]
+chmod u+w "$generated"
+echo 'remember this' >> "$HOME/.claude/CLAUDE.md"
 echo updated > "$context/AGENTS.md"
+expect_conflict
+grep -qx 'remember this' "$generated"
+mv "$context/AGENTS.md" "$context/saved"
+expect_conflict
+grep -qx 'remember this' "$HOME/.codex/AGENTS.md"
+mv "$generated" "$home/edited"
+mv "$context/saved" "$context/AGENTS.md"
 run
 grep -qx updated "$HOME/.codex/AGENTS.md"
 unlink "$context/AGENTS.md"
@@ -49,6 +60,24 @@ run
 [[ ! -L $HOME/.claude/rules/context && ! -L $HOME/.claude/skills/demo ]]
 [[ $(readlink "$HOME/.claude/skills/foreign") == /unmanaged ]]
 
+# Simulate moving a skill in both directions without touching the checkout.
+mkdir -p "$home/repo/config/agents/skills" "$home/repo/scripts"
+cp "$root/scripts/setup-agents" "$home/repo/scripts/"
+cp "$shared/AGENTS.md" "$home/repo/config/agents/"
+(
+  moving=$home/moving
+  from=$moving/.config/agent-config/skills
+  to=$home/repo/config/agents/skills
+  mkdir -p "$from/example"
+  echo skill > "$from/example/SKILL.md"
+  HOME=$moving "$home/repo/scripts/setup-agents"
+  mv "$from/example" "$to/"
+  HOME=$moving "$home/repo/scripts/setup-agents"
+  [[ $(readlink "$moving/.agents/skills/example") == "$to/example" ]]
+  mv "$to/example" "$from/"
+  HOME=$moving "$home/repo/scripts/setup-agents"
+  [[ $(readlink "$moving/.claude/skills/example") == "$from/example" ]]
+)
 mkdir -p "$HOME/.claude/skills/demo" "$context/skills/write-pr-description"
 echo custom > "$HOME/.claude/skills/demo/SKILL.md"
 echo demo > "$context/skills/demo/SKILL.md"

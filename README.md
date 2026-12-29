@@ -204,7 +204,10 @@ Codex, Claude Code and Antigravity read links at `~/.codex/AGENTS.md`,
 the links go straight to the shared file. With a nonempty context file, setup
 combines shared then context instructions in
 `~/.local/state/sync-agent-config/AGENTS.md`. Edit the sources and rerun
-setup after either changes. Project guidance stays in the project.
+setup after either changes. The combined file is read-only. If an editor
+changed it, setup reports a conflict and leaves the edits in place. Copy the
+wanted changes into the appropriate source, move the edited file aside and
+rerun setup. Project guidance stays in the project.
 
 Setup links each skill under `~/.agents/skills/` and `~/.claude/skills/`.
 Keep names unique across scopes. Additional Claude rules under
