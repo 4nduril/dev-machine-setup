@@ -1,0 +1,177 @@
+#!/usr/bin/env bash
+# Loaded after setup-agents, locally and over SSH. Git and the private
+# context are independent so a dirty checkout needn't block a rule update.
+# shellcheck disable=SC2154
+set -euo pipefail
+
+find_checkout() {
+  local link path
+  for link in "$HOME/.gitconfig" "$HOME/.codex/AGENTS.md" "$HOME/.claude/CLAUDE.md"; do
+    [[ -L $link ]] || continue
+    path=$(realpath -m "$link")
+    path=${path%/config/*/*}
+    if [[ -f $path/config/agents/AGENTS.md && -e $path/.git ]]; then
+      printf '%s\n' "$path"
+      return
+    fi
+  done
+  for path in "$HOME/Code/dev-machine-setup" "$HOME/dev-machine-setup" "$HOME/.config/coderv2/dotfiles"; do
+    if [[ -f $path/config/agents/AGENTS.md && -e $path/.git ]]; then
+      printf '%s\n' "$path"
+      return
+    fi
+  done
+  echo 'Cannot locate dev-machine-setup checkout' >&2
+  return 1
+}
+
+update_checkout() {
+  local branch default remote head next dirty
+  export GIT_TERMINAL_PROMPT=0
+  export GIT_SSH_COMMAND='ssh -o BatchMode=yes -o ConnectTimeout=5'
+  branch=$(git branch --show-current)
+  head=$(git rev-parse HEAD)
+  if ! remote=$(git ls-remote --symref origin HEAD); then
+    conflict "could not query origin, skipping Git update"
+    return
+  fi
+  default=$(awk '/^ref: refs\/heads\// {sub("refs/heads/","",$2); print $2}' <<< "$remote")
+  next=$(awk '$2 == "HEAD" && $1 != "ref:" {print $1}' <<< "$remote")
+  dirty=$(git --no-optional-locks status --porcelain)
+  if [[ -z $default || $branch != "$default" || -n $dirty ]]; then
+    conflict "Git update skipped (branch ${branch:-detached}, default ${default:-unknown}${dirty:+, dirty checkout})"
+  elif [[ $head == "$next" ]]; then
+    printf 'Git %s current at %.10s\n' "$branch" "$head"
+  elif $preview; then
+    printf 'Git %s differs from origin: %.10s -> %.10s\n' "$branch" "$head" "$next"
+  elif git fetch --quiet origin "$default" && git merge-base --is-ancestor HEAD FETCH_HEAD &&
+    git merge --quiet --ff-only FETCH_HEAD; then
+    printf 'Git %s updated %.10s -> %.10s\n' "$branch" "$head" "$(git rev-parse HEAD)"
+  else
+    conflict "cannot fast-forward $branch"
+  fi
+}
+
+checksum() {
+  local hash
+  hash=$(sha256sum < "$1") || return 1
+  printf '%s' "${hash%% *}"
+}
+
+# Each marker records the last successfully installed revision of one file.
+# Untracked files are never deleted. An identical first copy can be adopted.
+receive_file() {
+  local key=$1 desired=${incoming[$1]-} path="$context/$1" marker="$state/checksums/$1"
+  local old='' current='' tmp
+  if [[ -L $path || $(realpath -m "$path") != "$(realpath -m "$context")/$key" ||
+        ( -e $path && ! -f $path ) ]]; then
+    conflict "$key has an unmanaged link or incompatible path"
+    return
+  fi
+  if [[ -f $marker ]]; then old=$(<"$marker"); fi
+  if [[ -f $path ]]; then current=$(checksum "$path"); fi
+  if [[ $current != "$desired" && $current != "$old" ]]; then
+    conflict "$key differs on receiver, keeping local change"
+    return
+  fi
+  if [[ $current != "$desired" ]]; then
+    if [[ -z $desired ]]; then
+      printf 'Delete %s\n' "$key"
+      if ! $preview; then unlink "$path"; fi
+    else
+      printf 'Update %s\n' "$key"
+      if ! $preview; then
+        mkdir -p "$(dirname "$path")"
+        tmp=$(mktemp "$(dirname "$path")/.sync.XXXXXXXX")
+        cp --preserve=mode "$stage/$key" "$tmp"
+        if [[ $(checksum "$tmp") != "$desired" ]]; then
+          unlink "$tmp"
+          conflict "$key changed during transfer"
+          return
+        fi
+        mv -T "$tmp" "$path"
+      fi
+    fi
+  fi
+  if $preview || [[ $old == "$desired" ]]; then return; fi
+  if [[ -z $desired ]]; then
+    unlink "$marker"
+  else
+    mkdir -p "$(dirname "$marker")"
+    tmp=$(mktemp "$state/checksum.XXXXXXXX")
+    printf '%s\n' "$desired" > "$tmp"
+    mv -T "$tmp" "$marker"
+  fi
+}
+
+receive_context() {
+  local scope marker key
+  local checks="$state/checksums"
+  if [[ -L $context ]]; then conflict "refusing to write through $context symlink"; return; fi
+  for scope in "${scopes[@]}"; do
+    if [[ -L $context/$scope ]]; then conflict "$scope is a symlink"; continue; fi
+    if [[ $scope != AGENTS.md ]]; then
+      if [[ -e $context/$scope && ! -d $context/$scope ]]; then
+        conflict "$scope is not a directory"
+        continue
+      fi
+      if ! $preview; then mkdir -p "$context/$scope"; fi
+    fi
+    if [[ -e $checks/$scope ]]; then
+      while IFS= read -r -d '' marker; do
+        key=${marker#"$checks/"}
+        if [[ -z ${incoming[$key]+yes} ]]; then receive_file "$key"; fi
+      done < <(find "$checks/$scope" -type f -print0)
+    fi
+    for key in "${!incoming[@]}"; do
+      if [[ $key == "$scope" || $key == "$scope/"* ]]; then receive_file "$key"; fi
+    done
+  done
+}
+
+update_retention() {
+  local file="$HOME/.claude/settings.json" input=/dev/null tmp current=''
+  if [[ -z $retention ]]; then return; fi
+  if [[ -L $file ]]; then conflict "settings.json is a symlink"; return; fi
+  if [[ -f $file ]]; then
+    input=$file
+    current=$(jq -er 'if type == "object" then (.cleanupPeriodDays // "unset") else error("invalid settings") end' "$file")
+  fi
+  if [[ $current == "$retention" ]]; then return; fi
+  printf 'cleanupPeriodDays: %s -> %s\n' "${current:-unset}" "$retention"
+  if ! $preview; then
+    mkdir -p "$HOME/.claude"
+    tmp=$(mktemp "$HOME/.claude/.settings.XXXXXXXX")
+    jq -s --argjson days "$retention" 'if length > 1 then error("invalid settings") else (.[0] // {}) | .cleanupPeriodDays = $days end' "$input" > "$tmp"
+    mv -T "$tmp" "$file"
+  fi
+}
+
+count_files() {
+  if [[ -d $1 ]]; then find "$1" -type f -name "$2" -printf . | wc -c
+  else printf 0; fi
+}
+
+run_target() {
+  local repo=$1
+  umask 077
+  if ! $preview; then
+    mkdir -p "$state"
+    exec 9>"$state/lock"
+    flock -n 9 || { echo 'Another sync is running' >&2; exit 1; }
+  fi
+  cd "$repo"
+  update_checkout
+  if [[ $2 == receiver ]]; then
+    receive_context
+    update_retention
+  fi
+  setup_agents "$repo"
+  if $preview; then
+    printf 'Shared skills: %s, context skills: %s, Claude rules: %s\n' \
+      "$(count_files "$repo/config/agents/skills" SKILL.md)" \
+      "$(count_files "$context/skills" SKILL.md)" "$(count_files "$context/rules" '*.md')"
+  fi
+  if (( conflicts )); then exit 3; fi
+  printf 'OK\n'
+}

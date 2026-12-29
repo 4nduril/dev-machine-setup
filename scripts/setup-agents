@@ -46,6 +46,10 @@ setup_instructions() {
   local base="$shared/AGENTS.md" generated="$state/AGENTS.md" desired previous tmp target
   desired=$base
   previous=$generated
+  if [[ -L $context/AGENTS.md ]]; then
+    conflict "context instructions must be a regular file"
+    return
+  fi
   if [[ -s $context/AGENTS.md ]]; then
     desired=$generated
     previous=$base
@@ -61,17 +65,16 @@ setup_instructions() {
     manage_link "$target" "$desired" "$previous"
   done
   desired=''
-  if [[ -d $context/rules ]]; then desired="$context/rules"; fi
+  if [[ -d $context/rules && ! -L $context/rules ]]; then desired="$context/rules"; fi
   manage_link "$HOME/.claude/rules/context" "$desired" "$context/rules"
 }
 
 # Older installations have two independent copies. Keep a backup before
 # adopting an identical copy and leave a modified one for manual resolution.
 is_original_pr_skill() {
-  local files=("$1"/*)
   # The first portable version omits a machine-specific example from the
   # pre-migration copy. Accept only the exact old file, without extra files.
-  [[ ${1##*/} == write-pr-description && ${#files[@]} == 1 &&
+  [[ ${1##*/} == write-pr-description &&
     -f $1/SKILL.md && ! -L $1/SKILL.md &&
     -z $(find "$1" -mindepth 1 -maxdepth 1 ! -name SKILL.md -print -quit) &&
     $(sha256sum < "$1/SKILL.md") == c3da68c68a55d8cb9d735ad7be399265daa37e45f0da277e2ac40c90c9a8b699* ]]
@@ -99,7 +102,11 @@ setup_skills() {
   for source in "$shared"/skills/* "$context"/skills/*; do
     [[ -f $source/SKILL.md ]] || continue
     name=${source##*/}
-    if [[ -n ${skills[$name]:-} || $name == synced ]]; then
+    if [[ -L $source || -L $source/SKILL.md || -L ${source%/*} ]]; then
+      conflict "unexpected symlink in skill $name"
+      continue
+    fi
+    if [[ -n ${skills[$name]:-} || ${name,,} == synced ]]; then
       conflict "duplicate or reserved skill $name"
       skills[$name]=skip
     else
@@ -126,7 +133,8 @@ setup_skills() {
         if $preview; then continue; fi
       fi
       manage_link "$target" "$source" ''
-      if [[ $root == "$HOME/.agents/skills" && $(readlink "$target" || :) == "$source" ]]; then
+      if [[ $root == "$HOME/.agents/skills" && ( $(readlink "$target" || :) == "$source" ||
+          ( $preview == true && ! -e $target && ! -L $target ) ) ]]; then
         adopt_copy "$HOME/.codex/skills/$name" "$source" || continue
       fi
     done
@@ -136,6 +144,10 @@ setup_skills() {
 setup_agents() {
   local shared="$1/config/agents"
   [[ -f $shared/AGENTS.md ]] || { echo "Missing $shared/AGENTS.md" >&2; exit 1; }
+  if [[ -x $1/config/bin/sync-agent-config ]]; then
+    manage_link "$HOME/.local/bin/sync-agent-config" "$1/config/bin/sync-agent-config" ''
+    manage_link "$HOME/.local/bin/push-claude-config" '' "$1/config/bin/push-claude-config"
+  fi
   setup_instructions
   setup_skills
 }

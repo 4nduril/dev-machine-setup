@@ -16,11 +16,8 @@ This repo manages:
 - Git defaults
 - EditorConfig, ESLint, and TypeScript home defaults
 - shared coding-agent rules for Claude Code, Codex, and Gemini
-- a `push-claude-config` script that syncs the local `~/.claude/CLAUDE.md`,
-  `~/.claude/rules/` and `~/.claude/skills/` to remote boxes over SSH, and
-  copies the transcript retention setting `cleanupPeriodDays` into their
-  `settings.json` (deployed by the desktop profile; the private config itself is not part of
-  this repo)
+- a `sync-agent-config` command for updating shared instructions and skills
+  and distributing private context to selected machines over SSH
 - a `bootstrap-worktree` script that makes a freshly created git worktree
   runnable, by copying the gitignored files the app needs from the main clone
   and installing the pinned tools and dependencies (deployed by the desktop
@@ -221,6 +218,74 @@ known original PR skill in `~/.local/state/sync-agent-config/backups/`.
 It reports different copies and unrelated links for manual resolution. Check
 for duplicate rules before retiring old copies. The `maintain-agent-config`
 skill explains where to put new guidance.
+
+### Synchronize a group of machines
+
+Each machine needs its own checkout of this repository. Run
+`scripts/setup-agents` on the sending laptop to install
+`~/.local/bin/sync-agent-config`. Both ends use standard Linux tools including
+Bash, Git, coreutils, diffutils, findutils and flock (util-linux). Install
+OpenSSH and rsync for transfers and jq for Claude settings. SSH connections
+and Git authentication must work without prompting.
+
+On the sender, place one SSH alias per line in `~/.config/agent-config/hosts`.
+Blank lines and `#` comments are fine. List only machines allowed to receive
+this context. Each laptop has its own private list. With no hosts the command
+only updates the local installation.
+
+```bash
+sync-agent-config --status         # read-only preview, also -n or --dry-run
+sync-agent-config                  # local checkout plus all listed hosts
+sync-agent-config host1 host2      # override the list for this run
+sync-agent-config --shared-only    # skip private transfers and retention
+```
+
+The command updates a clean default branch by fast-forward only. It discovers
+the remote checkout from installed Git or instruction links, then tries
+`~/Code/dev-machine-setup`, `~/dev-machine-setup` and the Coder dotfiles path.
+A dirty, divergent or non-default checkout keeps its current revision. Private
+sync can still proceed. Hosts run in parallel. Conflicts and unavailable hosts
+produce a nonzero exit so you can retry after resolving them. Preview compares
+the current files and Git revisions without fetching or installing anything.
+
+The only private sources are `AGENTS.md`, `rules/` and `skills/` under
+`~/.config/agent-config/` plus a positive `cleanupPeriodDays` from Claude's
+settings. Other settings, the hosts list and `.git` stay local. Keep regular
+files in the context. Symlinks within those sources stop the transfer.
+A missing source leaves that category alone. An empty directory removes
+previously synchronized files in that category. To clear context instructions
+on receivers, sync an empty `AGENTS.md`. This restores the direct shared link.
+
+Rsync stages incoming files outside the live configuration. The receiver
+compares each file against the SHA-256 checksum recorded on its last successful
+sync under `~/.local/state/sync-agent-config/checksums/`. It adopts identical
+copies and never deletes untracked files. Changes and deletions made on a
+receiver cause a conflict if an update would overwrite them. Compare the
+copies, incorporate wanted changes on the sender and make the receiver match
+either the last synced version or the new source before retrying. Back up
+private sources separately. Synchronization is one-way.
+
+### Upgrading older checkouts
+
+For a clone still on `master` tracking the old default, first verify the
+current branch and inspect local edits. Rename that local branch once, then
+update the tracking information.
+
+```bash
+git fetch origin main
+git branch -m master main
+git branch --set-upstream-to=origin/main main
+git remote set-head origin main
+```
+
+After updating the checkout to the version containing the new command, run
+`scripts/setup-agents`. It removes the old `push-claude-config` link only
+if it belongs to this checkout. Unlike the old command, sync never mirrors
+the native Claude directories.
+
+Run `tests/setup-agents` and `tests/sync-agent-config` from the repository
+root. Both use temporary homes. The sync test uses local Git repositories
+and rsync with a simulated SSH connection.
 
 ## Vim
 
